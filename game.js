@@ -11,7 +11,7 @@ const COLORS = [
   '#ba68c8', // T - purple
   '#81c784', // S - green
   '#e57373', // Z - red
-  '#7986cb', // J - indigo
+  '#f5f5f5', // J - white (soft)
   '#ffb74d', // L - orange
 ];
 
