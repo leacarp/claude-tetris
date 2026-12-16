@@ -210,6 +210,9 @@ function draw() {
     for (let c = 0; c < COLS; c++)
       drawBlock(ctx, c, r, board[r][c], BLOCK);
 
+  // en game over la pieza nueva colisiona con el tablero: no dibujarla (se pisaría)
+  if (gameOver) return;
+
   // ghost
   const gy = ghostY();
   for (let r = 0; r < current.shape.length; r++)
@@ -237,6 +240,7 @@ function drawNext() {
 function endGame() {
   gameOver = true;
   cancelAnimationFrame(animId);
+  draw(); // repinta el estado final (ya mergeado) sin la pieza que colisiona
   overlayTitle.textContent = 'GAME OVER';
   overlayScore.textContent = `Puntuación: ${score.toLocaleString()}`;
   overlay.classList.remove('hidden');
@@ -269,6 +273,7 @@ function loop(ts) {
     }
   }
   draw();
+  if (gameOver) return; // endGame() canceló el rAF; no reprogramar
   animId = requestAnimationFrame(loop);
 }
 
