@@ -56,6 +56,8 @@ const overlayTitle = document.getElementById('overlay-title');
 const overlayScore = document.getElementById('overlay-score');
 const restartBtn = document.getElementById('restart-btn');
 const themeBtn = document.getElementById('theme-btn');
+const holdCanvas = document.getElementById('hold-canvas');
+const holdCtx = holdCanvas.getContext('2d');
 
 let gridColor = '#22222e';
 
@@ -73,6 +75,83 @@ function loadTheme() {
 }
 
 let board, current, next, score, lines, level, paused, gameOver, lastTime, dropAccum, dropInterval, animId;
+let held, canHold, combo;
+
+// ---- Efectos visuales / sonoros ----
+let particles = [], flashes = [], popups = [], shake = 0, fxLast = 0;
+let muted = false;
+let audioCtx = null;
+
+function getAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+
+function tone(freq, start, dur, type = 'square', vol = 0.06) {
+  if (muted) return;
+  const a = getAudio();
+  if (!a) return;
+  const t = a.currentTime + start;
+  const o = a.createOscillator();
+  const g = a.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(a.destination);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+
+const semitone = n => 261.63 * Math.pow(2, n / 12); // do central + n semitonos
+
+function sfxLines(n) {
+  const scale = [0, 4, 7, 12];
+  for (let i = 0; i < n; i++) tone(semitone(scale[i]), i * 0.07, 0.18, 'triangle', 0.09);
+}
+
+function sfxTetris() {
+  [0, 4, 7, 12, 16, 19, 24].forEach((n, i) => tone(semitone(n), i * 0.06, 0.28, 'square', 0.07));
+  tone(semitone(12), 0.45, 0.6, 'triangle', 0.1);
+  tone(semitone(19), 0.45, 0.6, 'triangle', 0.08);
+}
+
+function sfxCombo(c) {
+  const base = Math.min(c, 10) * 2;
+  tone(semitone(12 + base), 0.18, 0.1, 'sine', 0.1);
+  tone(semitone(19 + base), 0.26, 0.16, 'sine', 0.1);
+}
+
+function sfxHold(ok) {
+  if (ok) { tone(semitone(7), 0, 0.07, 'sine', 0.1); tone(semitone(14), 0.06, 0.09, 'sine', 0.1); }
+  else tone(110, 0, 0.12, 'sawtooth', 0.05);
+}
+
+function addPopup(text, color, size, life = 1.1) {
+  popups.push({ text, color, size, t: 0, life });
+}
+
+function spawnLineFx(rows, isTetris) {
+  for (const r of rows) {
+    flashes.push({ y: r, t: 0, life: isTetris ? 0.7 : 0.35, gold: isTetris });
+    for (let c = 0; c < COLS; c++) {
+      const color = COLORS[board[r][c]];
+      const n = isTetris ? 4 : 2;
+      for (let i = 0; i < n; i++) {
+        particles.push({
+          x: (c + 0.5) * BLOCK, y: (r + 0.5) * BLOCK,
+          vx: (Math.random() - 0.5) * (isTetris ? 520 : 320),
+          vy: -Math.random() * (isTetris ? 420 : 260) - 40,
+          size: 3 + Math.random() * 4, t: 0, life: 0.6 + Math.random() * 0.5, color,
+        });
+      }
+    }
+  }
+}
+
 
 function createBoard() {
   return Array.from({ length: ROWS }, () => new Array(COLS).fill(0));
@@ -132,6 +211,28 @@ function merge() {
 
 function clearLines() {
   let cleared = 0;
+  const fullRows = [];
+  for (let r = 0; r < ROWS; r++) if (board[r].every(v => v !== 0)) fullRows.push(r);
+  if (fullRows.length) {
+    const isTetris = fullRows.length === 4;
+    spawnLineFx(fullRows, isTetris); // antes de borrar: necesita los colores
+    combo++;
+    if (isTetris) {
+      sfxTetris();
+      addPopup('TETRIS!', '#ffd54f', 44, 1.4);
+      shake = 14;
+    } else {
+      sfxLines(fullRows.length);
+      shake = 3 * fullRows.length;
+    }
+    if (combo >= 2) {
+      score += 50 * (combo - 1) * level; // bonus de combo
+      sfxCombo(combo);
+      addPopup(`COMBO x${combo}`, '#4dd0e1', 26, 1.1);
+    }
+  } else {
+    combo = 0;
+  }
   for (let r = ROWS - 1; r >= 0; r--) {
     if (board[r].every(v => v !== 0)) {
       board.splice(r, 1);
@@ -175,6 +276,7 @@ function softDrop() {
 }
 
 function lockPiece() {
+  tone(140, 0, 0.05, 'sine', 0.05); // golpe suave al asentar
   merge();
   clearLines();
   spawn();
@@ -183,10 +285,30 @@ function lockPiece() {
 function spawn() {
   current = next;
   next = randomPiece();
+  canHold = true; // la pieza nueva puede usar hold
   if (collide(current.shape, current.x, current.y)) {
     endGame();
   }
   drawNext();
+  drawHold();
+}
+
+function holdPiece() {
+  if (!canHold) { sfxHold(false); return; }
+  const type = current.type;
+  if (held) {
+    current = makePiece(held.type); // intercambio
+  } else {
+    current = next;
+    next = randomPiece();
+  }
+  held = makePiece(type); // vuelve a orientación inicial
+  canHold = false;
+  dropAccum = 0;
+  sfxHold(true);
+  if (collide(current.shape, current.x, current.y)) endGame();
+  drawNext();
+  drawHold();
 }
 
 function updateHUD() {
@@ -225,6 +347,62 @@ function drawGrid() {
 }
 
 function draw() {
+  const now = performance.now();
+  const dt = Math.min(50, now - fxLast) / 1000;
+  fxLast = now;
+  ctx.save();
+  if (shake > 0) {
+    ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+    shake = Math.max(0, shake - 40 * dt);
+  }
+  drawScene();
+  ctx.restore();
+  drawEffects(dt);
+}
+
+function drawEffects(dt) {
+  // destellos de fila
+  flashes = flashes.filter(f => (f.t += dt) < f.life);
+  for (const f of flashes) {
+    const a = 1 - f.t / f.life;
+    ctx.globalAlpha = a * 0.85;
+    ctx.fillStyle = f.gold ? '#ffd54f' : '#ffffff';
+    ctx.fillRect(0, f.y * BLOCK, COLS * BLOCK, BLOCK);
+  }
+  // partículas
+  particles = particles.filter(p => (p.t += dt) < p.life);
+  for (const p of particles) {
+    p.vy += 900 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    ctx.globalAlpha = 1 - p.t / p.life;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+  // textos flotantes
+  popups = popups.filter(p => (p.t += dt) < p.life);
+  popups.forEach((p, i) => {
+    const k = p.t / p.life;
+    const scale = k < 0.15 ? 0.6 + (k / 0.15) * 0.5 : 1.1 - (k - 0.15) * 0.1;
+    ctx.save();
+    ctx.globalAlpha = k > 0.7 ? 1 - (k - 0.7) / 0.3 : 1;
+    ctx.translate(COLS * BLOCK / 2, ROWS * BLOCK * 0.38 + i * 40 - k * 40);
+    ctx.scale(scale, scale);
+    ctx.font = `800 ${p.size}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.lineJoin = 'round';
+    ctx.strokeText(p.text, 0, 0);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, 0, 0);
+    ctx.restore();
+  });
+}
+
+function drawScene() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   drawGrid();
 
@@ -249,15 +427,25 @@ function draw() {
       drawBlock(ctx, current.x + c, current.y + r, current.shape[r][c], BLOCK);
 }
 
-function drawNext() {
+function drawPreview(pctx, cv, piece) {
   const NB = 30;
-  nextCtx.clearRect(0, 0, nextCanvas.width, nextCanvas.height);
-  const shape = next.shape;
+  pctx.clearRect(0, 0, cv.width, cv.height);
+  if (!piece) return;
+  const shape = piece.shape;
   const offX = Math.floor((4 - shape[0].length) / 2);
   const offY = Math.floor((4 - shape.length) / 2);
   for (let r = 0; r < shape.length; r++)
     for (let c = 0; c < shape[r].length; c++)
-      drawBlock(nextCtx, offX + c, offY + r, shape[r][c], NB);
+      drawBlock(pctx, offX + c, offY + r, shape[r][c], NB);
+}
+
+function drawNext() {
+  drawPreview(nextCtx, nextCanvas, next);
+}
+
+function drawHold() {
+  drawPreview(holdCtx, holdCanvas, held);
+  holdCanvas.classList.toggle('locked', !canHold); // atenuado si ya se usó este turno
 }
 
 function endGame() {
@@ -310,6 +498,11 @@ function init() {
   dropInterval = 1000;
   dropAccum = 0;
   lastTime = performance.now();
+  held = null;
+  canHold = true;
+  combo = 0;
+  particles = []; flashes = []; popups = []; shake = 0;
+  fxLast = performance.now();
   next = randomPiece();
   spawn();
   updateHUD();
@@ -320,6 +513,7 @@ function init() {
 
 document.addEventListener('keydown', e => {
   if (e.code === 'KeyP') { togglePause(); return; }
+  if (e.code === 'KeyM') { muted = !muted; return; }
   if (paused || gameOver) return;
   switch (e.code) {
     case 'ArrowLeft':
@@ -339,6 +533,11 @@ document.addEventListener('keydown', e => {
       e.preventDefault();
       hardDrop();
       break;
+    case 'KeyC':
+    case 'ShiftLeft':
+    case 'ShiftRight':
+      holdPiece();
+      break;
   }
   updateHUD();
 });
@@ -352,6 +551,7 @@ themeBtn.addEventListener('click', () => {
   themeBtn.blur(); // evita que Space dispare el botón
   draw();
   drawNext();
+  drawHold();
 });
 
 applyTheme(loadTheme());

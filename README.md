@@ -17,6 +17,8 @@ Implementación del clásico **Tetris** en JavaScript vanilla, usando HTML5 Canv
     - [Opción 1: abrir el archivo directamente](#opción-1-abrir-el-archivo-directamente)
     - [Opción 2: servidor local (recomendado)](#opción-2-servidor-local-recomendado)
   - [Controles](#controles)
+  - [Sistema de hold](#sistema-de-hold)
+  - [Efectos y combos](#efectos-y-combos)
   - [Cómo funciona](#cómo-funciona)
     - [1. `index.html`](#1-indexhtml)
     - [2. `style.css`](#2-stylecss)
@@ -35,10 +37,14 @@ Es una versión jugable del Tetris clásico con todas las mecánicas que esperar
 
 - Tablero de **10 × 20** celdas.
 - Las **7 piezas estándar** (I, O, T, S, Z, J, L) con colores diferenciados.
+- **Piezas especiales** (12 % de probabilidad): `+`, `U`, `Y` y un anillo 3×3. Un **Tetris** regala como siguiente pieza un bloque suelto 1×1.
+- **Modo claro / oscuro** con botón en la esquina superior derecha (se recuerda en `localStorage`).
 - **Rotación** con _wall kicks_ básicos (pequeños desplazamientos para que la pieza pueda rotar pegada a la pared).
 - **Soft drop** (bajada acelerada) y **hard drop** (caída instantánea).
 - **Pieza fantasma** (_ghost piece_): muestra dónde aterrizará la pieza actual.
 - **Vista previa** de la siguiente pieza.
+- **Hold**: guarda la pieza actual para usarla más tarde (ver [Sistema de hold](#sistema-de-hold)).
+- **Efectos visuales y sonoros** al limpiar líneas, encadenar combos y hacer Tetris (ver [Efectos y combos](#efectos-y-combos)).
 - **Sistema de puntuación** clásico de Tetris (100 / 300 / 500 / 800 multiplicado por nivel).
 - **Niveles** que aumentan cada 10 líneas y aceleran la caída.
 - **Pausa** y **Game Over** con opción de reinicio.
@@ -84,7 +90,27 @@ Después abre `http://localhost:8000` en el navegador.
 | `↑` o `X` | Rotar la pieza en sentido horario |
 | `↓`       | Soft drop (bajar más rápido)      |
 | `Espacio` | Hard drop (caída instantánea)     |
+| `C` o `Shift` | Hold: guardar / intercambiar pieza |
 | `P`       | Pausar / reanudar                 |
+| `M`       | Silenciar / activar sonido        |
+
+---
+
+## Sistema de hold
+
+- Pulsa `C` o `Shift` para guardar la pieza actual en el slot **HOLD** (panel lateral, sobre `NEXT`). La siguiente pieza pasa a ser la activa.
+- Si el slot ya tiene una pieza, se **intercambia** con la activa. La pieza guardada vuelve siempre a su orientación inicial.
+- Solo se puede usar **una vez por pieza**: queda bloqueado hasta que la pieza actual se asienta.
+- Mientras está bloqueado, el slot se **atenúa**; si pulsas la tecla igualmente suena un tono grave de rechazo.
+- Reiniciar la partida vacía el slot.
+
+---
+
+## Efectos y combos
+
+- **Combo**: cada pieza consecutiva que limpia al menos una línea suma al contador. Desde `x2` da un bonus de `50 × (combo − 1) × nivel` puntos. Asentar una pieza sin limpiar líneas lo reinicia.
+- **Visuales**: destello en las filas limpiadas (dorado en Tetris), partículas con el color de los bloques, sacudida de pantalla (más fuerte en Tetris) y textos flotantes `TETRIS!` y `COMBO xN`.
+- **Sonido**: sintetizado con la _Web Audio API_ (sin archivos de audio). Arpegio según las líneas limpiadas, fanfarria de Tetris, tono de combo que sube de nota con la racha, golpe suave al asentar y sonidos de hold.
 
 ---
 
@@ -97,7 +123,7 @@ El juego se compone de tres archivos que cooperan:
 Define la estructura visual:
 
 - Un `<canvas id="board">` de **300 × 600** píxeles donde se renderiza el tablero.
-- Un panel lateral con `SCORE`, `LINES`, `LEVEL`, vista de la siguiente pieza y la lista de controles.
+- Un panel lateral con `SCORE`, `LINES`, `LEVEL`, el slot `HOLD`, la vista de la siguiente pieza y la lista de controles.
 - Un overlay para los estados **PAUSA** y **GAME OVER**.
 
 ### 2. `style.css`
@@ -117,6 +143,9 @@ Contiene toda la lógica del juego. A grandes rasgos:
 - **Puntuación**: usa la tabla clásica `[0, 100, 300, 500, 800]` multiplicada por el nivel actual; el hard drop suma 2 puntos por celda recorrida y el soft drop 1 punto por fila.
 - **Nivel y velocidad**: el nivel sube cada 10 líneas; la velocidad de caída se calcula como `max(100, 1000 − (level − 1) × 90)` milisegundos.
 - **Ghost piece** (`ghostY`): proyecta la posición final de la pieza actual hacia abajo y la dibuja con `globalAlpha = 0.2`.
+- **Hold** (`holdPiece`): guarda o intercambia la pieza actual. `canHold` se pone en `false` al usarlo y vuelve a `true` en `spawn()`.
+- **Efectos** (`spawnLineFx`, `drawEffects`): partículas, destellos, textos flotantes y sacudida, avanzados por `dt` en cada `draw()`. Se generan en `clearLines()` antes de borrar las filas para conservar los colores.
+- **Sonido** (`tone`, `sfx*`): osciladores de Web Audio creados bajo demanda tras la primera tecla (el navegador exige un gesto del usuario).
 
 ### Flujo del juego
 
@@ -130,10 +159,10 @@ init()
    loop(timestamp)
      ├─ acumula dt
      ├─ si dt ≥ dropInterval → baja la pieza o llama a lockPiece()
-     ├─ draw()  (grid + tablero + ghost + pieza actual)
+     ├─ draw()  (grid + tablero + ghost + pieza actual + efectos)
      └─ requestAnimationFrame(loop)
 
-   keydown → mover / rotar / soft-drop / hard-drop / pausa
+   keydown → mover / rotar / soft-drop / hard-drop / hold / pausa / mute
 ```
 
 Cuando una pieza recién generada ya colisiona al aparecer (`spawn`), se dispara `endGame()` y se muestra el overlay de **Game Over**.
@@ -142,11 +171,12 @@ Cuando una pieza recién generada ya colisiona al aparecer (`spawn`), se dispara
 
 ## Tecnologías
 
-- **HTML5** — marcado y dos elementos `<canvas>` (tablero y vista previa).
+- **HTML5** — marcado y tres elementos `<canvas>` (tablero, hold y vista previa).
 - **CSS3** — _flexbox_, variables de color, `backdrop-filter` y `box-shadow`.
 - **JavaScript (ES6+) vanilla** — `const`/`let`, _arrow functions_, _spread operator_, `Array.from`, _template literals_…
 - **Canvas 2D API** — para todo el renderizado del juego.
 - **`requestAnimationFrame`** — para el bucle de juego sincronizado con el navegador.
+- **Web Audio API** — efectos de sonido sintetizados, sin assets.
 
 **Sin dependencias.** No hay `package.json`, ni bundler, ni transpilador.
 
@@ -158,7 +188,7 @@ Cuando una pieza recién generada ya colisiona al aparecer (`spawn`), se dispara
 03-tetris/
 ├── index.html      # Estructura del DOM y canvas
 ├── style.css       # Estilos del juego (dark theme)
-├── game.js         # Toda la lógica del Tetris (~300 líneas)
+├── game.js         # Toda la lógica del Tetris (~550 líneas)
 └── README.md
 ```
 
