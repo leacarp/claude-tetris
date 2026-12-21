@@ -58,6 +58,7 @@ const restartBtn = document.getElementById('restart-btn');
 const themeBtn = document.getElementById('theme-btn');
 const holdCanvas = document.getElementById('hold-canvas');
 const holdCtx = holdCanvas.getContext('2d');
+const skinSelect = document.getElementById('skin-select');
 
 let gridColor = '#22222e';
 
@@ -72,6 +73,108 @@ function loadTheme() {
   let saved = null;
   try { saved = localStorage.getItem('theme'); } catch (e) {}
   return saved === 'light' ? 'light' : 'dark';
+}
+
+// ---- Skins ----
+function hexToRgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+function roundedPath(context, x, y, w, h, r) {
+  context.beginPath();
+  context.moveTo(x + r, y);
+  context.arcTo(x + w, y, x + w, y + h, r);
+  context.arcTo(x + w, y + h, x, y + h, r);
+  context.arcTo(x, y + h, x, y, r);
+  context.arcTo(x, y, x + w, y, r);
+  context.closePath();
+}
+
+const SKINS = {
+  retro: {
+    name: 'Retro',
+    colors: COLORS,
+    grid: null,
+    draw(context, px, py, size, color) {
+      context.fillStyle = color;
+      context.fillRect(px + 1, py + 1, size - 2, size - 2);
+      context.fillStyle = 'rgba(255,255,255,0.12)';
+      context.fillRect(px + 1, py + 1, size - 2, 4);
+    },
+  },
+  neon: {
+    name: 'Neon',
+    colors: [null, '#00f0ff', '#ffee00', '#d400ff', '#39ff14', '#ff1744', '#ffffff', '#ff9100',
+             '#ff2bd6', '#00ffb3', '#7c4dff', '#f9ff5c', '#40c4ff'],
+    grid: 'rgba(0,240,255,0.10)',
+    draw(context, px, py, size, color) {
+      context.shadowColor = color;
+      context.shadowBlur = 8;
+      context.strokeStyle = color;
+      context.lineWidth = 2;
+      context.strokeRect(px + 3, py + 3, size - 6, size - 6);
+      context.shadowBlur = 0;
+      context.shadowColor = 'transparent';
+      context.fillStyle = hexToRgba(color, 0.35);
+      context.fillRect(px + 4, py + 4, size - 8, size - 8);
+    },
+  },
+  pastel: {
+    name: 'Pastel',
+    colors: [null, '#a8e6ef', '#fff1b8', '#d9b8f0', '#b8e6bd', '#f5b8b8', '#fafafa', '#ffd9a8',
+             '#f8bbd0', '#b2dfdb', '#c5b8e8', '#fff9c4', '#cfd8dc'],
+    grid: null,
+    draw(context, px, py, size, color) {
+      roundedPath(context, px + 1.5, py + 1.5, size - 3, size - 3, size * 0.28);
+      context.fillStyle = color;
+      context.fill();
+      context.strokeStyle = 'rgba(90,90,110,0.35)';
+      context.lineWidth = 1.5;
+      context.stroke();
+    },
+  },
+  pixel: {
+    name: 'Pixel art',
+    colors: [null, '#29b6f6', '#fbc02d', '#8e24aa', '#43a047', '#e53935', '#cfd8dc', '#fb8c00',
+             '#d81b60', '#00897b', '#5e35b1', '#fdd835', '#607d8b'],
+    grid: null,
+    draw(context, px, py, size, color) {
+      const u = Math.max(2, Math.round(size / 6)); // "píxel" de textura
+      context.fillStyle = color;
+      context.fillRect(px, py, size, size);
+      // textura: damero sutil
+      context.fillStyle = 'rgba(255,255,255,0.14)';
+      for (let i = u; i < size - u; i += u)
+        for (let j = u; j < size - u; j += u)
+          if (((i + j) / u) % 2 === 0) context.fillRect(px + i, py + j, u, u);
+      // bisel claro arriba/izquierda, oscuro abajo/derecha
+      context.fillStyle = 'rgba(255,255,255,0.45)';
+      context.fillRect(px, py, size, u);
+      context.fillRect(px, py, u, size);
+      context.fillStyle = 'rgba(0,0,0,0.4)';
+      context.fillRect(px, py + size - u, size, u);
+      context.fillRect(px + size - u, py, u, size);
+    },
+  },
+};
+
+let currentSkin = 'retro';
+
+function blockColor(idx) {
+  return SKINS[currentSkin].colors[idx];
+}
+
+function loadSkin() {
+  let saved = null;
+  try { saved = localStorage.getItem('skin'); } catch (e) {}
+  return Object.prototype.hasOwnProperty.call(SKINS, saved) ? saved : 'retro';
+}
+
+function applySkin(skin) {
+  currentSkin = skin;
+  document.documentElement.dataset.skin = skin; // CSS: fondo de canvas por skin
+  if (skinSelect) skinSelect.value = skin;
 }
 
 let board, current, next, score, lines, level, paused, gameOver, lastTime, dropAccum, dropInterval, animId;
@@ -138,7 +241,7 @@ function spawnLineFx(rows, isTetris) {
   for (const r of rows) {
     flashes.push({ y: r, t: 0, life: isTetris ? 0.7 : 0.35, gold: isTetris });
     for (let c = 0; c < COLS; c++) {
-      const color = COLORS[board[r][c]];
+      const color = blockColor(board[r][c]);
       const n = isTetris ? 4 : 2;
       for (let i = 0; i < n; i++) {
         particles.push({
@@ -317,20 +420,16 @@ function updateHUD() {
   levelEl.textContent = level;
 }
 
+// ---- Skins ----
 function drawBlock(context, x, y, colorIndex, size, alpha) {
   if (!colorIndex) return;
-  const color = COLORS[colorIndex];
   context.globalAlpha = alpha ?? 1;
-  context.fillStyle = color;
-  context.fillRect(x * size + 1, y * size + 1, size - 2, size - 2);
-  // highlight
-  context.fillStyle = 'rgba(255,255,255,0.12)';
-  context.fillRect(x * size + 1, y * size + 1, size - 2, 4);
+  SKINS[currentSkin].draw(context, x * size, y * size, size, blockColor(colorIndex));
   context.globalAlpha = 1;
 }
 
 function drawGrid() {
-  ctx.strokeStyle = gridColor;
+  ctx.strokeStyle = SKINS[currentSkin].grid || gridColor;
   ctx.lineWidth = 0.5;
   for (let c = 1; c < COLS; c++) {
     ctx.beginPath();
@@ -512,6 +611,11 @@ function init() {
 }
 
 document.addEventListener('keydown', e => {
+  if (e.target === skinSelect) { // select con foco: no jugar ni cambiar skin con teclas de juego
+    if (e.code === 'Escape') skinSelect.blur();
+    else e.preventDefault();
+    return;
+  }
   if (e.code === 'KeyP') { togglePause(); return; }
   if (e.code === 'KeyM') { muted = !muted; return; }
   if (paused || gameOver) return;
@@ -554,5 +658,16 @@ themeBtn.addEventListener('click', () => {
   drawHold();
 });
 
+// ---- Skins ----
+skinSelect.addEventListener('change', () => {
+  applySkin(skinSelect.value);
+  try { localStorage.setItem('skin', currentSkin); } catch (e) {}
+  skinSelect.blur(); // evita que Space/flechas cambien la selección
+  draw();
+  drawNext();
+  drawHold();
+});
+
 applyTheme(loadTheme());
+applySkin(loadSkin());
 init();
