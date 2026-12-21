@@ -18,7 +18,7 @@ Open `index.html` directly, or serve statically: `python3 -m http.server 8000`.
 
 Three files, all logic in `game.js` (single script, no modules, `'use strict'`):
 
-- `index.html` defines the DOM ids `game.js` looks up at load (`board`, `next-canvas`, `score`, `lines`, `level`, `overlay`, `overlay-title`, `overlay-score`, `restart-btn`). Renaming an id breaks the script.
+- `index.html` defines the DOM ids `game.js` looks up at load (`board`, `next-canvas`, `score`, `lines`, `level`, `overlay`, `overlay-title`, `overlay-score`, `restart-btn`, `pause-menu`, `pm-resume`, `pm-restart`, `pm-controls-btn`, `pm-controls`, `pm-level`). Renaming an id breaks the script.
 - Game state lives in module-level `let` globals (`board`, `current`, `next`, `score`, `lines`, `level`, `paused`, `gameOver`, `dropInterval`, ...), reset in `init()`. Restart button calls `init()`.
 - Board is a `ROWS x COLS` 2D array of ints; 0 = empty, 1-7 = piece type, which indexes both `PIECES` (shapes) and `COLORS`. Keep the three arrays index-aligned.
 - Game loop: `requestAnimationFrame` `loop()` accumulates `dropAccum` against `dropInterval` for gravity, then calls `draw()`. Pause/game-over cancel the rAF (`animId`) rather than flagging inside the loop; resume restarts `loop` manually.

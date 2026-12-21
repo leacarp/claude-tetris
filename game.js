@@ -209,6 +209,8 @@ function merge() {
         board[current.y + r][current.x + c] = current.shape[r][c];
 }
 
+function speedFor(lv) { return Math.max(100, 1000 - (lv - 1) * 90); }
+
 function clearLines() {
   let cleared = 0;
   const fullRows = [];
@@ -244,8 +246,8 @@ function clearLines() {
   if (cleared) {
     lines += cleared;
     score += (LINE_SCORES[cleared] || 0) * level;
-    level = Math.floor(lines / 10) + 1;
-    dropInterval = Math.max(100, 1000 - (level - 1) * 90);
+    level = Math.floor(lines / 10) + levelBase;
+    dropInterval = speedFor(level);
     // recompensa: Tetris (4 líneas) -> la siguiente pieza es un single 1x1
     if (cleared === 4) next = makePiece(SINGLE_TYPE);
     updateHUD();
@@ -457,19 +459,57 @@ function endGame() {
   overlay.classList.remove('hidden');
 }
 
+// ---- Menú de pausa ----
+const pauseMenu = document.getElementById('pause-menu');
+const pmResume = document.getElementById('pm-resume');
+const pmRestart = document.getElementById('pm-restart');
+const pmControlsBtn = document.getElementById('pm-controls-btn');
+const pmControls = document.getElementById('pm-controls');
+const pmLevel = document.getElementById('pm-level');
+let startLevel = 1;   // nivel elegido para la PRÓXIMA partida
+let levelBase = 1;    // nivel inicial de la partida en curso
+let inputLockUntil = 0; // ignora teclas de juego tras cerrar el menú
+
+try {
+  const saved = parseInt(localStorage.getItem('startLevel'), 10);
+  if (saved >= 1 && saved <= 15) startLevel = saved;
+} catch (e) {}
+pmLevel.value = String(startLevel);
+
 function togglePause() {
   if (gameOver) return;
   paused = !paused;
   if (!paused) {
+    pauseMenu.classList.add('hidden');
+    pmControls.classList.add('hidden');
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    inputLockUntil = performance.now() + 200;
     lastTime = performance.now();
     loop(lastTime);
   } else {
     cancelAnimationFrame(animId);
-    overlayTitle.textContent = 'PAUSA';
-    overlayScore.textContent = '';
-    overlay.classList.remove('hidden');
+    pmLevel.value = String(startLevel);
+    pauseMenu.classList.remove('hidden');
+    pmResume.focus();
   }
 }
+
+pmResume.addEventListener('click', () => { if (paused) togglePause(); });
+pmRestart.addEventListener('click', () => {
+  pauseMenu.classList.add('hidden');
+  pmControls.classList.add('hidden');
+  inputLockUntil = performance.now() + 200;
+  init();
+});
+pmControlsBtn.addEventListener('click', () => {
+  const hidden = pmControls.classList.toggle('hidden');
+  pmControlsBtn.setAttribute('aria-expanded', String(!hidden));
+});
+pmLevel.addEventListener('change', () => {
+  startLevel = Math.min(15, Math.max(1, parseInt(pmLevel.value, 10) || 1));
+  pmLevel.value = String(startLevel);
+  try { localStorage.setItem('startLevel', String(startLevel)); } catch (e) {}
+});
 
 function loop(ts) {
   const dt = ts - lastTime;
@@ -492,10 +532,11 @@ function init() {
   board = createBoard();
   score = 0;
   lines = 0;
-  level = 1;
+  levelBase = startLevel;
+  level = levelBase;
   paused = false;
   gameOver = false;
-  dropInterval = 1000;
+  dropInterval = speedFor(level);
   dropAccum = 0;
   lastTime = performance.now();
   held = null;
@@ -507,14 +548,23 @@ function init() {
   spawn();
   updateHUD();
   overlay.classList.add('hidden');
+  pauseMenu.classList.add('hidden');
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   cancelAnimationFrame(animId);
   animId = requestAnimationFrame(loop);
 }
 
 document.addEventListener('keydown', e => {
-  if (e.code === 'KeyP') { togglePause(); return; }
+  if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (e.repeat) return;
+    // Esc cierra el dropdown del select sin reanudar
+    if (e.target === pmLevel && e.code === 'Escape') return;
+    e.preventDefault(); togglePause(); return;
+  }
   if (e.code === 'KeyM') { muted = !muted; return; }
-  if (paused || gameOver) return;
+  if (paused) return; // menú abierto: teclas de juego bloqueadas (Space/Enter activan el botón enfocado)
+  if (gameOver) return;
+  if (performance.now() < inputLockUntil) { if (e.code === 'Space') e.preventDefault(); return; }
   switch (e.code) {
     case 'ArrowLeft':
       if (!collide(current.shape, current.x - 1, current.y)) current.x--;
